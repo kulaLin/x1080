@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "x1080 分頁切換",
-  "version": "1.0",
-  "description": "讓 [x1080] 油猴腳本切換分頁：按下「送 Notion」後立刻跳到右邊的分頁，傳送失敗時可點通知回到原分頁。",
+  "version": "1.1",
+  "description": "讓 [x1080] 油猴腳本切換分頁：按下「送 Notion」後立刻跳到右邊的分頁，傳送失敗時可點通知回到原分頁；瀏覽器啟動時在背景開 1080xin 分頁讓「板塊新文章通知」檢查一次，檢查完自動關閉。",
   "homepage_url": "https://github.com/kulaLin/x1080",
   "background": {
     "service_worker": "background.js"

@@ -21,7 +21,7 @@
 | [x1080] 版面｜附件區塊右側懸浮 | [x1080-attachment-panel](#x1080-attachment-panel) | 附件區塊改為右側懸浮、垂直排列，下載按鈕移到最底部；可拖曳移動，可選 iOS 27 液態玻璃或經典透明風格 | [安裝](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-attachment-panel.user.js) |
 | [x1080] 版面｜精簡（隱藏數據／簽名檔／回覆區） | [x1080-clean-layout](#x1080-clean-layout) | 隱藏標題下方數據、簽名檔廣告、操作列與底部回覆區 | [安裝](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-clean-layout.user.js) |
 | [x1080] 瀏覽｜已開連結標記 | [x1080-visited-marker](#x1080-visited-marker) | 自行記錄開過的連結並淡化＋打勾，不依賴瀏覽器 :visited（Linkclump 大量開啟也有效） | [安裝](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-visited-marker.user.js) |
-| [x1080] 瀏覽｜板塊新文章通知 | [x1080-board-watch](#x1080-board-watch) | 定時檢查關注的板塊，有新文章就用 Telegram 與桌面通知提醒 | [安裝](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-board-watch.user.js) |
+| [x1080] 瀏覽｜板塊新文章通知 | [x1080-board-watch](#x1080-board-watch) | 檢查關注的板塊，有新文章就用 Telegram 與桌面通知提醒；每台電腦可選「即時通知」或「開啟時摘要」 | [安裝](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-board-watch.user.js) |
 
 安裝方式：瀏覽器先裝好 [Tampermonkey](https://www.tampermonkey.net/)，再點上表的「安裝」連結。之後 repo 有新版時，Tampermonkey 會自動更新。
 
@@ -29,7 +29,7 @@
 
 | 名稱 | 資料夾 | 說明 |
 |---|---|---|
-| x1080 分頁切換 | [x1080-tab-switcher](#x1080-tab-switcher) | 替油猴腳本切換分頁（油猴本身做不到）；目前供 x1080-magnet-notion 按下 Notion 後跳到下一個分頁 |
+| x1080 分頁切換 | [x1080-tab-switcher](#x1080-tab-switcher) | 替油猴腳本切換分頁（油猴本身做不到）：x1080-magnet-notion 按下 Notion 後跳到下一個分頁；瀏覽器啟動時開分頁讓 x1080-board-watch 檢查一次 |
 
 擴充功能要手動載入，也不會自動更新，安裝與更新方式見該段落。
 
@@ -107,12 +107,13 @@ token 只存在本機瀏覽器的 Tampermonkey 儲存空間，不在此 repo 中
 
 資料夾：`x1080-tab-switcher/`（Chrome 擴充功能名稱：x1080 分頁切換）
 
-油猴腳本無法切換到其他分頁，由這個擴充功能代為處理：腳本在網頁上發出事件，擴充功能收到後切換分頁。只在 1080xin.com 上執行，只切換分頁，不讀取網址、標題或網頁內容，也不連網。
+油猴腳本無法切換到其他分頁，也不知道瀏覽器什麼時候啟動，由這個擴充功能代為處理：腳本在網頁上發出事件，擴充功能收到後切換或關閉分頁。只在 1080xin.com 上執行，只開關與切換分頁，不讀取網址、標題或網頁內容，本身也不連網，不需要任何權限。
 
 ### 功能
 
 - x1080-magnet-notion 按下 Notion 按鈕時，切到同一視窗中右邊的分頁（已經是最右邊就不動）
 - 點擊「傳送失敗」桌面通知時，回到原分頁並把視窗帶到最前面
+- 瀏覽器啟動時（v1.1 起）在背景開一個 `1080xin.com/?x1080_startup=1` 分頁，讓 [x1080-board-watch](#x1080-board-watch) 檢查一次，檢查完由腳本要求關閉。沒裝 x1080-board-watch 的話這個分頁會一直留著，可以退回 v1.0
 
 ### 安裝
 
@@ -129,6 +130,7 @@ token 只存在本機瀏覽器的 Tampermonkey 儲存空間，不在此 repo 中
 
 - 載入時在網頁 `<html>` 加上 `data-x1080-tab-switcher` 屬性，油猴腳本看到這個屬性才會要求切換；沒裝就維持原本行為
 - 油猴腳本發出 `x1080-tab-switcher:next`（切到右邊分頁）或 `x1080-tab-switcher:focus`（回到本分頁）DOM 事件，內容腳本轉給背景程式處理
+- 啟動分頁：背景程式在 `chrome.runtime.onStartup` 開分頁；內容腳本看到網址的 `x1080_startup=1` 就在 `<html>` 加上 `data-x1080-startup`，油猴腳本檢查完發出 `x1080-tab-switcher:closeStartup`，只有啟動分頁自己發出的要求會被轉送並關閉
 - 只在發出要求的分頁仍是目前分頁時才切換，避免已經手動切走後又被帶到別處
 
 > 注意：需保持開發人員模式開啟。若電腦的 Chrome 政策封鎖開發人員模式或未封裝擴充功能（常見於公司電腦），就無法安裝。
@@ -279,6 +281,21 @@ token 只存在本機瀏覽器的 Tampermonkey 儲存空間，不在此 repo 中
 
 網站沒有 RSS，也沒有「關注板塊」功能，而且不帶登入狀態的請求會被 Cloudflare 擋下（403），所以不能放在伺服器上排程檢查。這支腳本改在已登入的瀏覽器裡執行：定時讀取關注的板塊，跟已看過的文章比對，有新文章就通知。
 
+### 兩種模式（每台電腦各自設定）
+
+在 Tampermonkey 選單「切換模式」設定，只影響該台電腦的瀏覽器（v1.2.0 起）。
+
+| 模式 | 什麼時候檢查 | 通知內容 | 需要 |
+|---|---|---|---|
+| 即時通知（預設） | 每 10 分鐘 | 新文章標題＋連結 | 保留一個 1080xin 分頁開著 |
+| 開啟時摘要 | 瀏覽器啟動時一次；瀏覽器一直開著則每 24 小時一次 | 各板塊新文章數量（不列標題），沒有新文章也送 | [x1080-tab-switcher](#x1080-tab-switcher) v1.1，瀏覽器啟動時才會自動開分頁檢查 |
+
+建議配置：一台常開的電腦用「即時通知」負責推送標題；平常用的電腦用「開啟時摘要」，開瀏覽器時看一眼這段期間各板塊多了幾篇。兩台各自記錄看過的文章，互不影響。
+
+常開的電腦建議：關閉自動睡眠、登入時自動開啟 Chrome、Chrome「啟動時」設為「從上次停止的地方繼續」，並釘選一個 1080xin 分頁；遇到網站驗證時用遠端桌面點一下即可。
+
+**瀏覽器啟動時的檢查分頁**：裝了 x1080-tab-switcher v1.1 的瀏覽器啟動時，會在背景開一個 `1080xin.com/?x1080_startup=1` 分頁。這支腳本在該分頁檢查一次（依本機模式通知）後自動關閉分頁；距離上次成功檢查不到 30 分鐘就不檢查直接關閉；讀取失敗（例如要先通過網站驗證）會留著分頁，通過驗證後網頁重新載入會再檢查一次。
+
 ### 運作方式
 
 - 每 10 分鐘讀一次關注的板塊（每個板塊之間間隔 3 秒）
@@ -291,7 +308,8 @@ token 只存在本機瀏覽器的 Tampermonkey 儲存空間，不在此 repo 中
 
 ### 限制
 
-- **需保留至少一個 1080xin 分頁開著**（建議釘選）；電腦睡眠或 Chrome 關閉時不會檢查，恢復後的下一次檢查會補上
+- 即時通知模式**需保留至少一個 1080xin 分頁開著**（建議釘選）；電腦睡眠或 Chrome 關閉時不會檢查，恢復後的下一次檢查會補上
+- 開啟時摘要模式靠擴充功能的 `onStartup` 事件：關掉所有視窗後 Chrome 仍在背景執行（「關閉 Google Chrome 後繼續執行背景應用程式」）時，再開視窗不算啟動，不會檢查
 - 兩次檢查之間某板塊新文章超過 30 頁（600 篇）時，只會通知最新的 600 篇，通知會註明「已讀到第 30 頁上限」；往後讀時某一頁讀取失敗也會註明，已讀到的照常通知
 
 ### 第一次使用
@@ -300,12 +318,13 @@ token 只存在本機瀏覽器的 Tampermonkey 儲存空間，不在此 repo 中
 2. Tampermonkey 選單 →「設定 Telegram（bot token 與 chat id）」，依序貼上 bot token（向 @BotFather 取得）與自己的 chat id
 3. 選單 →「測試 Telegram 通知」，確認手機收到訊息
 4. 選單 →「立即檢查」，第一次會記錄各板塊現有文章；之後每 10 分鐘自動檢查
+5. 這台電腦要用摘要的話：選單 →「切換模式」改為「開啟時摘要」，並安裝或更新 [x1080-tab-switcher](#x1080-tab-switcher) 到 v1.1
 
 Telegram token 與 chat id 只存在本機 Tampermonkey 中，不在此 repo。
 
 ### Tampermonkey 選單
 
-立即檢查、顯示監控狀態、暫停／恢復監控、設定 Telegram、測試 Telegram 通知、重設已看過的文章（下次只記錄不通知）。
+立即檢查、顯示監控狀態、切換模式（即時通知／開啟時摘要）、暫停／恢復監控、設定 Telegram、測試 Telegram 通知、重設已看過的文章（下次只記錄不通知）。
 
 ### 設定（腳本開頭的常數）
 
@@ -320,5 +339,7 @@ Telegram token 與 chat id 只存在本機 Tampermonkey 中，不在此 repo。
 | `GAP_BETWEEN_BOARDS_MS` | `3000` | 讀取各板塊之間的間隔 |
 | `MAX_PAGES_PER_CHECK` | `30` | 新文章超過一頁時最多往後讀到第幾頁 |
 | `GAP_BETWEEN_PAGES_MS` | `2000` | 同一板塊讀下一頁之前的間隔 |
+| `DIGEST_EVERY_HOURS` | `24` | 開啟時摘要模式：瀏覽器一直開著時，最多每幾小時再送一次摘要 |
+| `STARTUP_MIN_GAP_MIN` | `30` | 瀏覽器啟動時的檢查分頁：距離上次成功檢查不到幾分鐘就不檢查，直接關閉 |
 
 > 注意：要改設定請改 repo 裡的檔案。直接在 Tampermonkey 編輯器改，下次自動更新時會被覆蓋。

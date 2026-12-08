@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [x1080] 瀏覽｜板塊新文章通知
 // @namespace    https://github.com/kulaLin/x1080
-// @version      1.1.0
-// @description  定時檢查關注的 1080xin 板塊，有新文章就用 Telegram 與桌面通知提醒；需保留一個 1080xin 分頁開著（建議釘選）
+// @version      1.2.0
+// @description  檢查關注的 1080xin 板塊，有新文章就用 Telegram 與桌面通知提醒。每台電腦可選「即時通知」（每 10 分鐘，需保留一個 1080xin 分頁開著）或「開啟時摘要」（瀏覽器啟動時檢查一次，只送數量；需 x1080-tab-switcher v1.1）
 // @match        *://1080xin.com/*
 // @match        *://*.1080xin.com/*
 // @run-at       document-idle
@@ -50,6 +50,10 @@
     const GAP_BETWEEN_PAGES_MS = 2000;
     // 每個板塊最多記住幾篇已看過的文章（要大於 MAX_PAGES_PER_CHECK × 20）
     const MAX_SEEN_PER_BOARD = 1000;
+    // ★ 「開啟時摘要」模式（Tampermonkey 選單切換，每台電腦各自設定）：瀏覽器一直開著時，最多每幾小時再送一次摘要
+    const DIGEST_EVERY_HOURS = 24;
+    // ★ 瀏覽器啟動時開的檢查分頁（x1080-tab-switcher v1.1 開的）：距離上次成功檢查不到幾分鐘就不再檢查，直接關閉
+    const STARTUP_MIN_GAP_MIN = 30;
 
     // ===== 內部狀態鍵值 =====================================================
     const K_LAST_CHECK = 'lastCheckAt';
@@ -59,6 +63,9 @@
     const K_TG_CHAT = 'telegramChatId';
     const K_LAST_RESULT = 'lastResult';
     const K_LAST_WARN = 'lastWarnAt';
+    const K_LAST_OK = 'lastOkAt';          // 上次至少一個板塊讀取成功的時間
+    const K_MODE = 'mode';                 // 'realtime'（預設）或 'digest'
+    const K_LAST_DIGEST = 'lastDigestAt';
     const seenKey = board => 'seen:' + board.url;
 
     const TAB_ID = Math.random().toString(36).slice(2);
@@ -68,6 +75,18 @@
 
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const now = () => Date.now();
+
+    const MODE_REALTIME = 'realtime';
+    const MODE_DIGEST = 'digest';
+    const isDigestMode = () => GM_getValue(K_MODE, MODE_REALTIME) === MODE_DIGEST;
+    const modeLabel = m => (m === MODE_DIGEST ? '開啟時摘要' : `即時通知（每 ${CHECK_INTERVAL_MIN} 分鐘）`);
+    // x1080-tab-switcher v1.1 在瀏覽器啟動時開的分頁：網址帶 x1080_startup=1。
+    // 網站換頁可能把網址參數拿掉，擴充功能會先在 <html> 記上 data-x1080-startup
+    const IS_STARTUP_TAB = /[?&]x1080_startup=1(&|$)/.test(location.search) ||
+        document.documentElement.getAttribute('data-x1080-startup') === '1';
+    const fmtTime = t => new Date(t).toLocaleString('zh-TW', {
+        hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
 
     // ===== 讀取板塊 ========================================================
     // v1.0 直接在腳本環境呼叫 fetch，實測全部被網站擋下（HTTP 403）：腳本環境發出的請求
@@ -357,6 +376,49 @@
         }
     }
 
+    // 「開啟時摘要」：只送各板塊新文章數量（標題由即時通知的電腦負責），沒有新文章也送，當作有檢查過的確認
+    async function notifyDigest(results, errors, prevOkAt) {
+        const rows = results.map(r => {
+            if (r.firstRun) return { r, n: 0, plus: false, text: '首次記錄，下次開始計算' };
+            const n = r.fresh.length;
+            const plus = !!(r.capped || r.pageError);
+            return { r, n, plus, text: n ? `${n}${plus ? '+' : ''} 篇` + (r.pages > 1 ? `（${r.pages} 頁）` : '') : '沒有新文章' };
+        });
+        const total = rows.reduce((sum, x) => sum + x.n, 0);
+        const anyPlus = rows.some(x => x.plus);
+        const totalText = `${total}${anyPlus ? '+' : ''}`;
+        // 整個板塊讀取失敗的才另外列出；只有某一頁失敗的已用「+」表示
+        const okNames = new Set(results.map(r => r.board.name));
+        const failed = errors.filter(e => !okNames.has(e.split('：')[0]));
+
+        if (NOTIFY_DESKTOP) {
+            const top = rows.find(x => x.n);
+            desktopNotify(
+                `1080xin 摘要：${totalText} 篇新文章`,
+                rows.map(x => `${x.r.board.name}：${x.text}`).concat(failed.map(e => '⚠️ ' + e)).join('\n'),
+                location.origin + (top ? top.r.board.url : '/')
+            );
+        }
+
+        if (NOTIFY_TELEGRAM) {
+            const lines = [
+                `<b>📋 1080xin 摘要：${totalText} 篇新文章</b>`,
+                `上次檢查：${prevOkAt ? fmtTime(prevOkAt) : '—'}`,
+                ''
+            ];
+            rows.forEach(x => lines.push(
+                `• <a href="${escapeHtml(location.origin + x.r.board.url)}">${escapeHtml(x.r.board.name)}</a>：${escapeHtml(x.text)}`));
+            failed.forEach(e => lines.push('⚠️ ' + escapeHtml(e)));
+            if (anyPlus) lines.push('', `「+」表示超過 ${MAX_PAGES_PER_CHECK} 頁或有一頁讀取失敗，實際更多`);
+            try {
+                await telegramSendLong(lines);
+            } catch (e) {
+                console.warn('[board-watch]', e.message);
+                if (NOTIFY_DESKTOP) desktopNotify('板塊新文章通知', e.message);
+            }
+        }
+    }
+
     // 讀取失敗等需要處理的狀況，每 6 小時最多提醒一次
     async function warnOnce(msg) {
         if (now() - GM_getValue(K_LAST_WARN, 0) < WARN_EVERY_MS) return;
@@ -368,16 +430,19 @@
     }
 
     // ===== 檢查流程（多分頁只讓一個分頁執行）================================
+    // 回傳 null：沒有執行（已暫停，或其他分頁正在檢查）；ok：至少一個板塊讀取成功
     async function runCheck(force) {
-        if (!force && GM_getValue(K_PAUSED, false)) return;
+        if (!force && GM_getValue(K_PAUSED, false)) return null;
 
         const lock = GM_getValue(K_LOCK, null);
-        if (lock && lock.until > now() && lock.owner !== TAB_ID) return;
+        if (lock && lock.until > now() && lock.owner !== TAB_ID) return null;
         GM_setValue(K_LOCK, { owner: TAB_ID, until: now() + LOCK_MS });
         await sleep(800 + Math.random() * 700);
         const held = GM_getValue(K_LOCK, null);
-        if (!held || held.owner !== TAB_ID) return; // 被其他分頁搶先
+        if (!held || held.owner !== TAB_ID) return null; // 被其他分頁搶先
 
+        const digest = isDigestMode();
+        const prevOkAt = GM_getValue(K_LAST_OK, 0);
         const results = [];
         const errors = [];
         try {
@@ -393,7 +458,14 @@
                 renewLock();
                 if (i < BOARDS.length - 1) await sleep(GAP_BETWEEN_BOARDS_MS);
             }
-            await notifyFresh(results);
+            if (results.length) GM_setValue(K_LAST_OK, now());
+            if (!digest) {
+                await notifyFresh(results);
+            } else if (results.length) {
+                // 全部板塊都讀取失敗時不送摘要、不記錄時間，下次（最快 CHECK_INTERVAL_MIN 分鐘後）再試
+                await notifyDigest(results, errors, prevOkAt);
+                GM_setValue(K_LAST_DIGEST, now());
+            }
         } finally {
             GM_setValue(K_LAST_CHECK, now());
             GM_setValue(K_LAST_RESULT, {
@@ -406,16 +478,38 @@
                     capped: r.capped
                 })),
                 errors,
-                method: lastMethod
+                method: lastMethod,
+                mode: digest ? MODE_DIGEST : MODE_REALTIME
             });
             GM_setValue(K_LOCK, null);
         }
+        return { ok: results.length > 0 };
     }
 
     function tick() {
         if (GM_getValue(K_PAUSED, false)) return;
-        const due = now() - GM_getValue(K_LAST_CHECK, 0) >= CHECK_INTERVAL_MIN * 60 * 1000;
+        let due = now() - GM_getValue(K_LAST_CHECK, 0) >= CHECK_INTERVAL_MIN * 60 * 1000;
+        // 摘要模式：分頁一直開著時，距離上次摘要滿 DIGEST_EVERY_HOURS 小時才再送
+        if (due && isDigestMode()) due = now() - GM_getValue(K_LAST_DIGEST, 0) >= DIGEST_EVERY_HOURS * 3600 * 1000;
         if (due) runCheck(false).catch(e => console.warn('[board-watch]', e));
+    }
+
+    // 瀏覽器啟動時 x1080-tab-switcher 開的分頁：檢查一次（依本機模式通知）後請擴充功能關閉。
+    // 讀取失敗（例如要先通過網站驗證）就留著分頁，通過驗證後網頁重新載入會再檢查一次
+    async function startupTabCheck() {
+        let keep = false;
+        if (!GM_getValue(K_PAUSED, false) &&
+            now() - GM_getValue(K_LAST_OK, 0) >= STARTUP_MIN_GAP_MIN * 60 * 1000) {
+            try {
+                GM_setValue(K_LOCK, null); // 上次關閉瀏覽器時可能留下沒釋放的鎖
+                const outcome = await runCheck(false);
+                keep = !!outcome && !outcome.ok;
+            } catch (e) {
+                console.warn('[board-watch]', e);
+                keep = true;
+            }
+        }
+        if (!keep) document.dispatchEvent(new CustomEvent('x1080-tab-switcher:closeStartup'));
     }
 
     // ===== 選單 ============================================================
@@ -447,23 +541,46 @@
     function showStatus() {
         const r = GM_getValue(K_LAST_RESULT, null);
         const paused = GM_getValue(K_PAUSED, false);
+        const digest = isDigestMode();
         const last = GM_getValue(K_LAST_CHECK, 0);
-        const next = last ? new Date(last + CHECK_INTERVAL_MIN * 60 * 1000) : null;
+        const fullTime = t => new Date(t).toLocaleString('zh-TW', { hour12: false });
         const lines = [
-            `狀態：${paused ? '已暫停' : '監控中'}（每 ${CHECK_INTERVAL_MIN} 分鐘）`,
-            `上次檢查：${last ? new Date(last).toLocaleString('zh-TW', { hour12: false }) : '尚未檢查'}`,
-            `下次檢查：${next && !paused ? next.toLocaleString('zh-TW', { hour12: false }) + ' 之後' : '—'}`,
-            `Telegram：${GM_getValue(K_TG_TOKEN, '') && GM_getValue(K_TG_CHAT, '') ? '已設定' : '未設定'}`,
-            ''
+            `模式：${modeLabel(digest ? MODE_DIGEST : MODE_REALTIME)}`,
+            `狀態：${paused ? '已暫停' : '監控中'}`,
+            `上次檢查：${last ? fullTime(last) : '尚未檢查'}`
         ];
+        if (digest) {
+            const lastDigest = GM_getValue(K_LAST_DIGEST, 0);
+            lines.push(
+                `上次摘要：${lastDigest ? fullTime(lastDigest) : '尚未送出'}`,
+                `下次摘要：瀏覽器下次啟動時${lastDigest ? `，或分頁開著到 ${fullTime(lastDigest + DIGEST_EVERY_HOURS * 3600 * 1000)} 之後` : ''}`,
+                `瀏覽器啟動時自動檢查：${parseFloat(document.documentElement.getAttribute('data-x1080-tab-switcher') || '0') >= 1.1 ? '已啟用（x1080-tab-switcher）' : '未啟用，需安裝 x1080-tab-switcher v1.1'}`
+            );
+        } else {
+            lines.push(`下次檢查：${last && !paused ? fullTime(last + CHECK_INTERVAL_MIN * 60 * 1000) + ' 之後' : '—'}`);
+        }
+        lines.push(`Telegram：${GM_getValue(K_TG_TOKEN, '') && GM_getValue(K_TG_CHAT, '') ? '已設定' : '未設定'}`, '');
         if (r && r.method) lines.push(`讀取方式：${r.method}`, '');
         if (r) {
             r.boards.forEach(b => lines.push(`${b.name}：${b.firstRun ? '首次記錄' : `新文章 ${b.fresh} 篇`}` +
                 (b.pages > 1 ? `（讀了 ${b.pages} 頁${b.capped ? '，已到上限' : ''}）` : '')));
             r.errors.forEach(e => lines.push('⚠️ ' + e));
         }
-        lines.push('', '提醒：需保留至少一個 1080xin 分頁開著才會檢查。');
+        lines.push('', digest
+            ? '提醒：摘要只送數量；要看標題請在另一台電腦用即時通知模式。'
+            : '提醒：需保留至少一個 1080xin 分頁開著才會檢查。');
         alert(lines.join('\n'));
+    }
+
+    function switchMode() {
+        const next = isDigestMode() ? MODE_REALTIME : MODE_DIGEST;
+        const explain = next === MODE_DIGEST
+            ? '瀏覽器啟動時檢查一次，送出各板塊新文章數量（不列標題）；分頁一直開著時每 ' + DIGEST_EVERY_HOURS +
+              ' 小時再送一次。需安裝 x1080-tab-switcher v1.1，瀏覽器啟動時才會自動開分頁檢查。'
+            : '每 ' + CHECK_INTERVAL_MIN + ' 分鐘檢查一次，有新文章就送出標題；需保留一個 1080xin 分頁開著。';
+        if (!confirm(`要把這台電腦切換為「${modeLabel(next)}」嗎？\n\n${explain}\n\n這個設定只影響這台電腦的瀏覽器。`)) return;
+        GM_setValue(K_MODE, next);
+        alert(`已切換為「${modeLabel(next)}」。重新整理 1080xin 分頁後，選單上的文字會更新。`);
     }
 
     GM_registerMenuCommand('立即檢查', () => {
@@ -471,6 +588,7 @@
         runCheck(true).then(showStatus);
     });
     GM_registerMenuCommand('顯示監控狀態', showStatus);
+    GM_registerMenuCommand(`切換模式（目前：${modeLabel(GM_getValue(K_MODE, MODE_REALTIME))}）`, switchMode);
     GM_registerMenuCommand('暫停／恢復監控', () => {
         const p = !GM_getValue(K_PAUSED, false);
         GM_setValue(K_PAUSED, p);
@@ -489,6 +607,10 @@
     });
 
     // ===== 啟動 ============================================================
-    setTimeout(tick, 5000 + Math.random() * 5000);
-    setInterval(tick, TICK_MS);
+    if (IS_STARTUP_TAB) {
+        setTimeout(startupTabCheck, 3000 + Math.random() * 2000);
+    } else {
+        setTimeout(tick, 5000 + Math.random() * 5000);
+        setInterval(tick, TICK_MS);
+    }
 })();

@@ -23,7 +23,7 @@ Tampermonkey userscripts for 1080xin (x1080x).
 | [x1080] 版面｜附件區塊右側懸浮<br>(Layout · Floating attachment panel) | [x1080-attachment-panel](#x1080-attachment-panel) | Turns the attachment section into a floating, vertical panel on the right, with the download button at the bottom; drag to move, iOS 27 Liquid Glass or classic transparent style | [Install](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-attachment-panel.user.js) |
 | [x1080] 版面｜精簡（隱藏數據／簽名檔／回覆區）<br>(Layout · Clean-up: hide stats / signature / replies) | [x1080-clean-layout](#x1080-clean-layout) | Hides the stats under the title, signature ads, the action bar and the reply area | [Install](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-clean-layout.user.js) |
 | [x1080] 瀏覽｜已開連結標記<br>(Browse · Visited-link marker) | [x1080-visited-marker](#x1080-visited-marker) | Keeps its own record of opened links and dims them with a ✓, without relying on the browser's `:visited` (works with Linkclump bulk opening) | [Install](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-visited-marker.user.js) |
-| [x1080] 瀏覽｜板塊新文章通知<br>(Browse · New-post notifier for boards) | [x1080-board-watch](#x1080-board-watch) | Checks watched boards on a schedule and notifies new posts via Telegram and desktop notifications | [Install](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-board-watch.user.js) |
+| [x1080] 瀏覽｜板塊新文章通知<br>(Browse · New-post notifier for boards) | [x1080-board-watch](#x1080-board-watch) | Checks watched boards and notifies new posts via Telegram and desktop notifications; each computer can use real-time notifications or a summary when the browser opens | [Install](https://raw.githubusercontent.com/kulaLin/x1080/main/x1080-board-watch.user.js) |
 
 How to install: install [Tampermonkey](https://www.tampermonkey.net/) in your browser first, then click an "Install" link above. Tampermonkey updates the scripts automatically when a new version is pushed to this repo.
 
@@ -31,7 +31,7 @@ How to install: install [Tampermonkey](https://www.tampermonkey.net/) in your br
 
 | Name | Folder | Description |
 |---|---|---|
-| x1080 分頁切換<br>(x1080 tab switcher) | [x1080-tab-switcher](#x1080-tab-switcher) | Switches tabs on behalf of the userscripts (Tampermonkey cannot); currently lets x1080-magnet-notion jump to the next tab after "Send to Notion" |
+| x1080 分頁切換<br>(x1080 tab switcher) | [x1080-tab-switcher](#x1080-tab-switcher) | Switches tabs on behalf of the userscripts (Tampermonkey cannot): lets x1080-magnet-notion jump to the next tab after "Send to Notion", and opens a tab at browser start so x1080-board-watch checks once |
 
 The extension is loaded by hand and does not update automatically — see its section for install and update steps.
 
@@ -109,12 +109,13 @@ Each send appends to the bottom of the main page: the post title (linking back t
 
 Folder: `x1080-tab-switcher/` (Chrome extension name: x1080 分頁切換 / x1080 tab switcher)
 
-Userscripts cannot switch to another tab, so this extension does it for them: the script fires an event on the page and the extension switches tabs. It runs only on 1080xin.com, only switches tabs, and does not read URLs, titles or page content or make any network requests.
+Userscripts cannot switch to another tab or tell when the browser starts, so this extension does it for them: the script fires an event on the page and the extension switches or closes tabs. It runs only on 1080xin.com, only opens, closes and switches tabs, does not read URLs, titles or page content, makes no network requests itself, and needs no permissions.
 
 ### Features
 
 - When a Notion button is pressed in x1080-magnet-notion, switches to the tab on the right in the same window (does nothing if it is already the rightmost tab)
 - When the "send failed" desktop notification is clicked, returns to the original tab and brings its window to the front
+- When the browser starts (since v1.1), opens a `1080xin.com/?x1080_startup=1` tab in the background so [x1080-board-watch](#x1080-board-watch) checks once; the script asks for the tab to be closed afterwards. Without x1080-board-watch the tab just stays open, so stay on v1.0 if you don't use it
 
 ### Install
 
@@ -131,6 +132,7 @@ The extension does not update automatically. When the repo has a new version, ov
 
 - On load it adds a `data-x1080-tab-switcher` attribute to the page's `<html>`; the userscript only asks to switch tabs when it sees this attribute, otherwise it behaves as before
 - The userscript fires an `x1080-tab-switcher:next` (switch to the tab on the right) or `x1080-tab-switcher:focus` (return to this tab) DOM event; the content script passes it to the background script
+- Startup tab: the background script opens it on `chrome.runtime.onStartup`; the content script sees `x1080_startup=1` in the URL and adds `data-x1080-startup` to `<html>`; after checking, the userscript fires `x1080-tab-switcher:closeStartup`, which is only passed on (and the tab closed) when it comes from the startup tab itself
 - It only switches when the requesting tab is still the active tab, so you are not pulled away after switching tabs yourself
 
 > Note: Developer mode must stay on. If the computer's Chrome policy blocks Developer mode or unpacked extensions (common on work computers), it cannot be installed.
@@ -281,6 +283,21 @@ File: `x1080-board-watch.user.js` (Tampermonkey name: [x1080] 瀏覽｜板塊新
 
 The site has no RSS and no "follow board" feature, and requests without a logged-in browser session are blocked by Cloudflare (403), so a scheduled check on a server is not an option. This script runs in your logged-in browser instead: it reads the watched boards on a schedule, compares them with posts already seen, and notifies you of new ones.
 
+### Two modes (set per computer)
+
+Set with 「切換模式」 (Switch mode) in the Tampermonkey menu; it only affects that computer's browser (since v1.2.0).
+
+| Mode | When it checks | What it sends | Needs |
+|---|---|---|---|
+| 即時通知 Real-time (default) | Every 10 minutes | New post titles with links | A 1080xin tab kept open |
+| 開啟時摘要 Summary on open | Once when the browser starts; every 24 hours if the browser stays open | Number of new posts per board (no titles), sent even when there are none | [x1080-tab-switcher](#x1080-tab-switcher) v1.1 to open a check tab when the browser starts |
+
+Suggested setup: an always-on computer in real-time mode pushes the titles; the computer you use day to day runs in summary mode, so opening the browser shows how many posts each board gained in the meantime. Each computer keeps its own record of seen posts.
+
+For the always-on computer: turn off automatic sleep, open Chrome at login, set Chrome's "On startup" to "Continue where you left off", and pin a 1080xin tab; when the site asks for verification, click it once over remote desktop.
+
+**Check tab at browser start**: with x1080-tab-switcher v1.1, the browser opens a `1080xin.com/?x1080_startup=1` tab in the background when it starts. This script checks once in that tab (notifying according to the computer's mode) and then closes it; if the last successful check was under 30 minutes ago it closes without checking; if reading fails (for example a site verification is needed) the tab stays open, and once you pass the verification the page reloads and checks again.
+
 ### How it works
 
 - Reads the watched boards every 10 minutes (3 seconds between boards)
@@ -293,7 +310,8 @@ The site has no RSS and no "follow board" feature, and requests without a logged
 
 ### Limitations
 
-- **At least one 1080xin tab must stay open** (pinning it is recommended); nothing is checked while the computer sleeps or Chrome is closed, and the next check after resuming catches up
+- In real-time mode **at least one 1080xin tab must stay open** (pinning it is recommended); nothing is checked while the computer sleeps or Chrome is closed, and the next check after resuming catches up
+- Summary-on-open mode relies on the extension's `onStartup` event: if Chrome keeps running in the background after all windows are closed ("Continue running background apps when Google Chrome is closed"), opening a new window is not a start and no check runs
 - If more than 30 pages (600 posts) of new posts appear on a board between two checks, only the newest 600 are notified and the notification says the page limit was reached; if a later page fails to load, that is noted too and the posts already read are still notified
 
 ### First use
@@ -302,12 +320,13 @@ The site has no RSS and no "follow board" feature, and requests without a logged
 2. Tampermonkey menu → 「設定 Telegram（bot token 與 chat id）」 (Set up Telegram: bot token and chat id), then paste the bot token (from @BotFather) and your own chat id
 3. Menu → 「測試 Telegram 通知」 (Test Telegram notification) and check that your phone receives it
 4. Menu → 「立即檢查」 (Check now). The first run records each board's existing posts; after that it checks automatically every 10 minutes
+5. For a summary on this computer instead: menu → 「切換模式」 (Switch mode) to 「開啟時摘要」 (Summary on open), and install or update [x1080-tab-switcher](#x1080-tab-switcher) to v1.1
 
 The Telegram token and chat id are stored only in your local Tampermonkey, never in this repo.
 
 ### Tampermonkey menu
 
-Check now, show monitor status, pause/resume monitoring, set up Telegram, test Telegram notification, reset seen posts (the next check records only, without notifying).
+Check now, show monitor status, switch mode (real-time / summary on open), pause/resume monitoring, set up Telegram, test Telegram notification, reset seen posts (the next check records only, without notifying).
 
 ### Settings (constants at the top of the script)
 
@@ -322,5 +341,7 @@ Check now, show monitor status, pause/resume monitoring, set up Telegram, test T
 | `GAP_BETWEEN_BOARDS_MS` | `3000` | Delay between reading each board |
 | `MAX_PAGES_PER_CHECK` | `30` | How many pages to read at most when there is more than one page of new posts |
 | `GAP_BETWEEN_PAGES_MS` | `2000` | Delay before reading the next page of the same board |
+| `DIGEST_EVERY_HOURS` | `24` | Summary-on-open mode: how often to send another summary while the browser stays open |
+| `STARTUP_MIN_GAP_MIN` | `30` | Check tab at browser start: skip the check and just close if the last successful check was less than this many minutes ago |
 
 > Note: change settings in this repo. Edits made in the Tampermonkey editor are overwritten by the next auto-update.

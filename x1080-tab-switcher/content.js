@@ -20,4 +20,13 @@
     document.addEventListener('x1080-tab-switcher:next', () => relay('next'));
     // 回到發出事件的這個分頁（例如點了「傳送失敗」通知）
     document.addEventListener('x1080-tab-switcher:focus', () => relay('focus'));
+
+    // 瀏覽器啟動時由背景程式開的分頁（網址帶 x1080_startup=1）。
+    // 網站換頁可能把網址參數拿掉，所以先記在 <html> 屬性上給油猴腳本判斷
+    const isStartupTab = /[?&]x1080_startup=1(&|$)/.test(location.search);
+    if (isStartupTab) document.documentElement.setAttribute('data-x1080-startup', '1');
+    // 關閉這個啟動分頁；只有啟動分頁自己發出的要求才轉送，一般分頁不會被關掉
+    document.addEventListener('x1080-tab-switcher:closeStartup', () => {
+        if (isStartupTab) relay('closeStartup');
+    });
 })();
