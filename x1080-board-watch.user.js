@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [x1080] 瀏覽｜板塊新文章通知
 // @namespace    https://github.com/kulaLin/x1080
-// @version      1.2.0
-// @description  檢查關注的 1080xin 板塊，有新文章就用 Telegram 與桌面通知提醒。每台電腦可選「即時通知」（每 10 分鐘，需保留一個 1080xin 分頁開著）或「開啟時摘要」（瀏覽器啟動時檢查一次，只送數量；需 x1080-tab-switcher v1.1）
+// @version      1.3.0
+// @description  檢查關注的 1080xin 板塊，有新文章就用 Telegram 與桌面通知提醒。每台電腦可選「即時通知」（每 10 分鐘，需保留一個 1080xin 分頁開著）或「開啟時摘要」（瀏覽器啟動時檢查一次，只送數量；需 x1080-tab-switcher v1.1）；跳出 Cloudflare 真人驗證時會立即提醒你親自打開網站
 // @match        *://1080xin.com/*
 // @match        *://*.1080xin.com/*
 // @run-at       document-idle
@@ -54,6 +54,8 @@
     const DIGEST_EVERY_HOURS = 24;
     // ★ 瀏覽器啟動時開的檢查分頁（x1080-tab-switcher v1.1 開的）：距離上次成功檢查不到幾分鐘就不再檢查，直接關閉
     const STARTUP_MIN_GAP_MIN = 30;
+    // ★ 跳出 Cloudflare 真人驗證時會立即提醒；還沒通過的話，每幾小時再提醒一次
+    const CHALLENGE_REMIND_HOURS = 3;
 
     // ===== 內部狀態鍵值 =====================================================
     const K_LAST_CHECK = 'lastCheckAt';
@@ -66,6 +68,7 @@
     const K_LAST_OK = 'lastOkAt';          // 上次至少一個板塊讀取成功的時間
     const K_MODE = 'mode';                 // 'realtime'（預設）或 'digest'
     const K_LAST_DIGEST = 'lastDigestAt';
+    const K_CHALLENGE = 'challenge';       // 卡在 Cloudflare 真人驗證：{ since, notifiedAt }
     const seenKey = board => 'seen:' + board.url;
 
     const TAB_ID = Math.random().toString(36).slice(2);
@@ -84,6 +87,23 @@
     // 網站換頁可能把網址參數拿掉，擴充功能會先在 <html> 記上 data-x1080-startup
     const IS_STARTUP_TAB = /[?&]x1080_startup=1(&|$)/.test(location.search) ||
         document.documentElement.getAttribute('data-x1080-startup') === '1';
+    // Cloudflare 驗證頁的特徵（一般網頁不會有，v1.0.1 起已用來判斷讀取是否被擋）
+    const CHALLENGE_RE = /cf-chl|_cf_chl_opt|Just a moment/i;
+    // 兩台電腦送到同一個 Telegram，訊息裡註明是哪一台
+    function deviceLabel() {
+        const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+        if (/mac/i.test(p)) return 'Mac';
+        if (/win/i.test(p)) return 'Windows';
+        return p || '這台電腦';
+    }
+    // 目前這個分頁本身是不是 Cloudflare 驗證頁（腳本也會在驗證頁上執行）
+    function isChallengePage() {
+        try {
+            if (typeof unsafeWindow !== 'undefined' && unsafeWindow._cf_chl_opt) return true;
+        } catch (e) { /* ignore */ }
+        return !document.querySelector('.nav-tab-link') &&
+            CHALLENGE_RE.test(document.documentElement.innerHTML.slice(0, 100000));
+    }
     const fmtTime = t => new Date(t).toLocaleString('zh-TW', {
         hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
     });
@@ -98,7 +118,10 @@
     function pageFetchText(url) {
         const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         return w.fetch(url, { credentials: 'include' })
-            .then(async r => ({ status: r.status, text: await r.text() }));
+            .then(async r => {
+                const text = await r.text();
+                return { status: r.status, text, challenge: r.headers.get('cf-mitigated') === 'challenge' || CHALLENGE_RE.test(text) };
+            });
     }
 
     function gmFetchText(url) {
@@ -108,7 +131,11 @@
                 url: location.origin + url,
                 anonymous: false,
                 timeout: 20000,
-                onload: r => resolve({ status: r.status, text: r.responseText }),
+                onload: r => resolve({
+                    status: r.status,
+                    text: r.responseText,
+                    challenge: /cf-mitigated:\s*challenge/i.test(r.responseHeaders || '') || CHALLENGE_RE.test(r.responseText || '')
+                }),
                 onerror: () => reject(new Error('GM 請求失敗')),
                 ontimeout: () => reject(new Error('GM 請求逾時'))
             });
@@ -131,7 +158,7 @@
                 try {
                     const doc = f.contentDocument;
                     const html = doc && doc.documentElement ? doc.documentElement.outerHTML : '';
-                    finish(() => resolve({ status: html ? 200 : 0, text: html }));
+                    finish(() => resolve({ status: html ? 200 : 0, text: html, challenge: CHALLENGE_RE.test(html) }));
                 } catch (e) {
                     finish(() => reject(new Error('無法讀取')));
                 }
@@ -141,10 +168,11 @@
         });
     }
 
-    const isBlocked = r => r.status !== 200 || /cf-chl|Just a moment/i.test(r.text);
+    const isBlocked = r => r.status !== 200 || r.challenge;
 
     async function getBoardHtml(url) {
         const tried = [];
+        let challenge = false;
         for (const [name, fn] of [['網頁 fetch', pageFetchText], ['GM_xmlhttpRequest', gmFetchText], ['iframe', iframeFetchText]]) {
             try {
                 const r = await fn(url);
@@ -152,13 +180,17 @@
                     lastMethod = name;
                     return r.text;
                 }
-                tried.push(`${name} HTTP ${r.status}`);
+                if (r.challenge) challenge = true;
+                tried.push(`${name} HTTP ${r.status}${r.challenge ? ' 驗證頁' : ''}`);
             } catch (e) {
                 tried.push(`${name} ${e.message}`);
             }
         }
-        const err = new Error(`讀取失敗（${tried.join('；')}），可能需要在瀏覽器重新登入或通過網站驗證`);
+        const err = challenge
+            ? new Error(`網站跳出 Cloudflare 真人驗證（${tried.join('；')}）`)
+            : new Error(`讀取失敗（${tried.join('；')}），可能需要在瀏覽器重新登入或通過網站驗證`);
         err.needsAttention = true;
+        err.challenge = challenge;
         throw err;
     }
 
@@ -235,6 +267,7 @@
         let page = 1;
         let capped = false;     // 讀到 MAX_PAGES_PER_CHECK 還沒接上已看過的文章
         let pageError = '';     // 往後讀時某一頁讀取失敗
+        let challenge = false;  // 往後讀時被 Cloudflare 真人驗證擋下
         while (bottomIsNew(items)) {
             if (page >= MAX_PAGES_PER_CHECK) {
                 capped = true;
@@ -247,6 +280,7 @@
                 items = await fetchPage(board, page);
             } catch (e) {
                 pageError = `第 ${page} 頁讀取失敗（${e.message}）`;
+                challenge = !!e.challenge;
                 page--;
                 break;
             }
@@ -260,7 +294,7 @@
         const notified = fresh.filter(i => !latestSet.has(i.id));
         // 這次讀到的文章（含置頂）一律放到清單最前面：置頂文章不會因為清單滿了被擠掉而重複通知
         GM_setValue(seenKey(board), [...new Set([...fetched, ...latest])].slice(0, MAX_SEEN_PER_BOARD));
-        return { board, fresh: notified, firstRun: false, pages: page, capped, pageError };
+        return { board, fresh: notified, firstRun: false, pages: page, capped, pageError, challenge };
     }
 
     // ===== 通知 ============================================================
@@ -419,6 +453,62 @@
         }
     }
 
+    // ===== Cloudflare 真人驗證 =================================================
+    // 腳本不會（也不該）自己通過驗證，只能請你親自打開網站點一下。第一次偵測到立即提醒，
+    // 還沒通過的話每 CHALLENGE_REMIND_HOURS 小時再提醒；通過後下一次檢查成功時通知已恢復
+    function openSiteForChallenge() {
+        // 這個分頁本身就是驗證頁（例如瀏覽器啟動時開的分頁）：切到它；否則開新分頁
+        if (isChallengePage() && document.documentElement.hasAttribute('data-x1080-tab-switcher')) {
+            document.dispatchEvent(new CustomEvent('x1080-tab-switcher:focus'));
+        } else {
+            GM_openInTab(location.origin + '/', { active: true });
+        }
+    }
+
+    async function onChallenge() {
+        const st = GM_getValue(K_CHALLENGE, null);
+        if (st && now() - st.notifiedAt < CHALLENGE_REMIND_HOURS * 3600 * 1000) return;
+        const since = st ? st.since : now();
+        GM_setValue(K_CHALLENGE, { since, notifiedAt: now() });
+
+        const dev = deviceLabel();
+        const site = location.origin + '/';
+        const waited = st ? `（已暫停約 ${Math.max(1, Math.round((now() - since) / 3600000))} 小時）` : '';
+        if (NOTIFY_DESKTOP) {
+            GM_notification({
+                title: `1080xin 需要真人驗證${waited}`,
+                text: '板塊監控暫停中。請親自打開網站，點一下「驗證您是人類」，通過後會自動恢復。點這則通知開啟網站。',
+                onclick: openSiteForChallenge
+            });
+        }
+        if (NOTIFY_TELEGRAM) {
+            try {
+                await telegramSend(
+                    `⚠️ <b>1080xin 跳出 Cloudflare 真人驗證</b>${waited}\n` +
+                    `${dev} 上的板塊監控暫停中。請親自在 ${dev} 的瀏覽器打開網站，點一下「驗證您是人類」：` +
+                    `<a href="${escapeHtml(site)}">開啟 1080xin</a>\n` +
+                    `通過後會自動恢復，恢復時會再通知你。`);
+            } catch (e) { /* ignore */ }
+        }
+        // 瀏覽器啟動時開的分頁正停在驗證頁：直接切到前面，讓你在這個分頁點驗證
+        if (IS_STARTUP_TAB && isChallengePage() && document.documentElement.hasAttribute('data-x1080-tab-switcher')) {
+            document.dispatchEvent(new CustomEvent('x1080-tab-switcher:focus'));
+        }
+    }
+
+    async function onChallengeCleared() {
+        const st = GM_getValue(K_CHALLENGE, null);
+        if (!st) return;
+        GM_setValue(K_CHALLENGE, null);
+        const mins = Math.max(1, Math.round((now() - st.since) / 60000));
+        const dur = mins < 60 ? `${mins} 分鐘` : `${Math.round(mins / 6) / 10} 小時`;
+        const msg = `${deviceLabel()} 的板塊監控已恢復（暫停約 ${dur}）`;
+        if (NOTIFY_DESKTOP) desktopNotify('1080xin 驗證已通過', msg);
+        if (NOTIFY_TELEGRAM) {
+            try { await telegramSend('✅ <b>1080xin 驗證已通過</b>\n' + escapeHtml(msg)); } catch (e) { /* ignore */ }
+        }
+    }
+
     // 讀取失敗等需要處理的狀況，每 6 小時最多提醒一次
     async function warnOnce(msg) {
         if (now() - GM_getValue(K_LAST_WARN, 0) < WARN_EVERY_MS) return;
@@ -445,19 +535,26 @@
         const prevOkAt = GM_getValue(K_LAST_OK, 0);
         const results = [];
         const errors = [];
+        let challengeHit = false;
         try {
             for (let i = 0; i < BOARDS.length; i++) {
                 try {
                     const r = await checkBoard(BOARDS[i]);
                     results.push(r);
                     if (r.pageError) errors.push(`${BOARDS[i].name}：${r.pageError}`);
+                    if (r.challenge) challengeHit = true;
                 } catch (e) {
                     errors.push(`${BOARDS[i].name}：${e.message}`);
-                    if (e.needsAttention) await warnOnce(`${BOARDS[i].name}：${e.message}`);
+                    if (e.challenge) challengeHit = true;
+                    else if (e.needsAttention) await warnOnce(`${BOARDS[i].name}：${e.message}`);
                 }
+                // 被真人驗證擋下時，其他板塊也會被擋，不再繼續讀
+                if (challengeHit) break;
                 renewLock();
                 if (i < BOARDS.length - 1) await sleep(GAP_BETWEEN_BOARDS_MS);
             }
+            if (challengeHit) await onChallenge();
+            else if (results.length) await onChallengeCleared();
             if (results.length) GM_setValue(K_LAST_OK, now());
             if (!digest) {
                 await notifyFresh(results);
@@ -560,6 +657,8 @@
             lines.push(`下次檢查：${last && !paused ? fullTime(last + CHECK_INTERVAL_MIN * 60 * 1000) + ' 之後' : '—'}`);
         }
         lines.push(`Telegram：${GM_getValue(K_TG_TOKEN, '') && GM_getValue(K_TG_CHAT, '') ? '已設定' : '未設定'}`, '');
+        const chl = GM_getValue(K_CHALLENGE, null);
+        if (chl) lines.push(`⚠️ 網站要求真人驗證，${fullTime(chl.since)} 起暫停中：請親自打開 1080xin 點一下驗證`, '');
         if (r && r.method) lines.push(`讀取方式：${r.method}`, '');
         if (r) {
             r.boards.forEach(b => lines.push(`${b.name}：${b.firstRun ? '首次記錄' : `新文章 ${b.fresh} 篇`}` +
@@ -610,7 +709,10 @@
     if (IS_STARTUP_TAB) {
         setTimeout(startupTabCheck, 3000 + Math.random() * 2000);
     } else {
-        setTimeout(tick, 5000 + Math.random() * 5000);
+        // 之前卡在真人驗證、而這個分頁已經正常打開（代表你剛通過驗證）：馬上檢查一次，不等 10 分鐘
+        const resume = GM_getValue(K_CHALLENGE, null) && !isChallengePage();
+        setTimeout(resume ? () => runCheck(false).catch(e => console.warn('[board-watch]', e)) : tick,
+            5000 + Math.random() * 5000);
         setInterval(tick, TICK_MS);
     }
 })();

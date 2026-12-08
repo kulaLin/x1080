@@ -306,7 +306,9 @@ For the always-on computer: turn off automatic sleep, open Chrome at login, set 
 - The first run only records existing posts without notifying; afterwards only unseen posts are notified (site-wide pinned posts never count as new)
 - Notifications: Telegram (titles with clickable links; above 30 new posts on one board only the newest 30 are listed, with a link to the board) and Windows desktop notifications (click to open the post); more than 3 new posts on one board are merged into a single desktop notification
 - With several 1080xin tabs open, only one tab does the checking, so there are no duplicate notifications
-- If reading fails (for example an expired login or a site verification) or the site layout changes, you are alerted at most once every 6 hours
+- **Immediate alert when Cloudflare asks for human verification** (since v1.3.0): the Telegram and desktop notifications say which computer it is (Mac / Windows) and ask you to open the site in that computer's browser yourself and click the verification. Clicking the desktop notification opens the site; if the check tab opened at browser start is stuck on the verification page, that tab is brought to the front instead. While it is not passed you are reminded every 3 hours, and once a check succeeds again you get a "verification passed" notification. Once blocked, the remaining boards are not read. The script never passes the verification itself
+- After you pass the verification, opening any 1080xin page triggers a check right away instead of waiting 10 minutes
+- If reading fails for other reasons (for example an expired login) or the site layout changes, you are alerted at most once every 6 hours
 
 ### Limitations
 
@@ -343,5 +345,6 @@ Check now, show monitor status, switch mode (real-time / summary on open), pause
 | `GAP_BETWEEN_PAGES_MS` | `2000` | Delay before reading the next page of the same board |
 | `DIGEST_EVERY_HOURS` | `24` | Summary-on-open mode: how often to send another summary while the browser stays open |
 | `STARTUP_MIN_GAP_MIN` | `30` | Check tab at browser start: skip the check and just close if the last successful check was less than this many minutes ago |
+| `CHALLENGE_REMIND_HOURS` | `3` | While stuck on a Cloudflare human verification, how often to remind you again |
 
 > Note: change settings in this repo. Edits made in the Tampermonkey editor are overwritten by the next auto-update.
