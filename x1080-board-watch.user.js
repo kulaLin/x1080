@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [x1080] 瀏覽｜板塊新文章通知
 // @namespace    https://github.com/kulaLin/x1080
-// @version      1.4.0
+// @version      1.5.0
 // @description  檢查關注的 1080xin 板塊，有新文章就用 Telegram 與桌面通知提醒。每台電腦可選「即時通知」（每 10 分鐘，需保留一個 1080xin 分頁開著）或「開啟時摘要」（瀏覽器啟動時檢查一次，只送數量；需 x1080-tab-switcher v1.1）；跳出 Cloudflare 真人驗證時會立即提醒你親自打開網站
 // @match        *://1080xin.com/*
 // @match        *://*.1080xin.com/*
@@ -33,8 +33,10 @@
         { name: '亞洲SM', url: '/boards/5Vq0rCx89xT1rMiJ6ZAw42' },
         { name: 'LTX無碼破解BT區', url: '/boards/1xkjWeK81SqdZnAwF0lg35' },
     ];
-    // ★ 幾分鐘檢查一次（建議 10 以上，對網站比較友善）
+    // ★ 即時通知預設幾分鐘檢查一次（建議 10 以上，對網站比較友善）
     const CHECK_INTERVAL_MIN = 10;
+    // 每台電腦可在 Tampermonkey 選單「設定檢查間隔」另外設定（存在本機，自動更新不會蓋掉）；最短幾分鐘
+    const MIN_INTERVAL_MIN = 3;
     // ★ 通知方式
     const NOTIFY_TELEGRAM = true;
     const NOTIFY_DESKTOP = true;
@@ -68,6 +70,7 @@
     const K_LAST_OK = 'lastOkAt';          // 上次至少一個板塊讀取成功的時間
     const K_MODE = 'mode';                 // 'realtime'（預設）或 'digest'
     const K_LAST_DIGEST = 'lastDigestAt';
+    const K_INTERVAL = 'checkIntervalMin'; // 本機設定的檢查間隔（分鐘），沒設定就用 CHECK_INTERVAL_MIN
     const K_CHALLENGE = 'challenge';       // 卡在 Cloudflare 真人驗證：{ since, notifiedAt }
     const seenKey = board => 'seen:' + board.url;
 
@@ -82,7 +85,12 @@
     const MODE_REALTIME = 'realtime';
     const MODE_DIGEST = 'digest';
     const isDigestMode = () => GM_getValue(K_MODE, MODE_REALTIME) === MODE_DIGEST;
-    const modeLabel = m => (m === MODE_DIGEST ? '開啟時摘要' : `即時通知（每 ${CHECK_INTERVAL_MIN} 分鐘）`);
+    // 即時通知的檢查間隔：選單設定的值優先，否則用 CHECK_INTERVAL_MIN
+    function intervalMin() {
+        const v = Number(GM_getValue(K_INTERVAL, 0));
+        return Number.isFinite(v) && v >= MIN_INTERVAL_MIN ? v : CHECK_INTERVAL_MIN;
+    }
+    const modeLabel = m => (m === MODE_DIGEST ? '開啟時摘要' : `即時通知（每 ${intervalMin()} 分鐘）`);
     // x1080-tab-switcher v1.1 在瀏覽器啟動時開的分頁：網址帶 x1080_startup=1。
     // 網站換頁可能把網址參數拿掉，擴充功能會先在 <html> 記上 data-x1080-startup
     const IS_STARTUP_TAB = /[?&]x1080_startup=1(&|$)/.test(location.search) ||
@@ -623,7 +631,7 @@
             if (!digest) {
                 await notifyFresh(results);
             } else if (results.length) {
-                // 全部板塊都讀取失敗時不送摘要、不記錄時間，下次（最快 CHECK_INTERVAL_MIN 分鐘後）再試
+                // 全部板塊都讀取失敗時不送摘要、不記錄時間，下次（最快一個檢查間隔後）再試
                 await notifyDigest(results, errors, prevOkAt);
                 GM_setValue(K_LAST_DIGEST, now());
             }
@@ -649,7 +657,7 @@
 
     function tick() {
         if (GM_getValue(K_PAUSED, false)) return;
-        let due = now() - GM_getValue(K_LAST_CHECK, 0) >= CHECK_INTERVAL_MIN * 60 * 1000;
+        let due = now() - GM_getValue(K_LAST_CHECK, 0) >= intervalMin() * 60 * 1000;
         // 摘要模式：分頁一直開著時，距離上次摘要滿 DIGEST_EVERY_HOURS 小時才再送
         if (due && isDigestMode()) due = now() - GM_getValue(K_LAST_DIGEST, 0) >= DIGEST_EVERY_HOURS * 3600 * 1000;
         if (due) runCheck(false).catch(e => console.warn('[board-watch]', e));
@@ -718,7 +726,7 @@
                 `瀏覽器啟動時自動檢查：${parseFloat(document.documentElement.getAttribute('data-x1080-tab-switcher') || '0') >= 1.1 ? '已啟用（x1080-tab-switcher）' : '未啟用，需安裝 x1080-tab-switcher v1.1'}`
             );
         } else {
-            lines.push(`下次檢查：${last && !paused ? fullTime(last + CHECK_INTERVAL_MIN * 60 * 1000) + ' 之後' : '—'}`);
+            lines.push(`下次檢查：${last && !paused ? fullTime(last + intervalMin() * 60 * 1000) + ' 之後' : '—'}`);
         }
         lines.push(`Telegram：${GM_getValue(K_TG_TOKEN, '') && GM_getValue(K_TG_CHAT, '') ? '已設定' : '未設定'}`, '');
         const chl = GM_getValue(K_CHALLENGE, null);
@@ -740,10 +748,29 @@
         const explain = next === MODE_DIGEST
             ? '瀏覽器啟動時檢查一次，送出各板塊新文章數量（不列標題）；分頁一直開著時每 ' + DIGEST_EVERY_HOURS +
               ' 小時再送一次。需安裝 x1080-tab-switcher v1.1，瀏覽器啟動時才會自動開分頁檢查。'
-            : '每 ' + CHECK_INTERVAL_MIN + ' 分鐘檢查一次，有新文章就送出標題；需保留一個 1080xin 分頁開著。';
+            : '每 ' + intervalMin() + ' 分鐘檢查一次，有新文章就送出標題；需保留一個 1080xin 分頁開著。';
         if (!confirm(`要把這台電腦切換為「${modeLabel(next)}」嗎？\n\n${explain}\n\n這個設定只影響這台電腦的瀏覽器。`)) return;
         GM_setValue(K_MODE, next);
         alert(`已切換為「${modeLabel(next)}」。重新整理 1080xin 分頁後，選單上的文字會更新。`);
+    }
+
+    function configureInterval() {
+        const cur = intervalMin();
+        const input = prompt(
+            `即時通知每幾分鐘檢查一次？（${MIN_INTERVAL_MIN}～1440，預設 ${CHECK_INTERVAL_MIN}）\n\n` +
+            '只影響這台電腦；開啟時摘要模式不受影響。間隔越短，對網站的請求越多。',
+            String(cur));
+        if (input === null) return;
+        const v = Math.round(Number(String(input).trim()));
+        if (!Number.isFinite(v) || v < MIN_INTERVAL_MIN || v > 1440) {
+            alert(`請輸入 ${MIN_INTERVAL_MIN} 到 1440 之間的整數。`);
+            return;
+        }
+        GM_setValue(K_INTERVAL, v);
+        const last = GM_getValue(K_LAST_CHECK, 0);
+        const nextAt = last + v * 60 * 1000;
+        const next = last && nextAt > now() ? new Date(nextAt).toLocaleString('zh-TW', { hour12: false }) : '一分鐘內';
+        alert(`已改為每 ${v} 分鐘檢查一次，下次檢查：${next}。\n重新整理 1080xin 分頁後，選單上的文字會更新。`);
     }
 
     GM_registerMenuCommand('立即檢查', () => {
@@ -752,6 +779,7 @@
     });
     GM_registerMenuCommand('顯示監控狀態', showStatus);
     GM_registerMenuCommand(`切換模式（目前：${modeLabel(GM_getValue(K_MODE, MODE_REALTIME))}）`, switchMode);
+    GM_registerMenuCommand(`設定檢查間隔（目前每 ${intervalMin()} 分鐘）`, configureInterval);
     GM_registerMenuCommand('暫停／恢復監控', () => {
         const p = !GM_getValue(K_PAUSED, false);
         GM_setValue(K_PAUSED, p);

@@ -289,7 +289,7 @@ Set with 「切換模式」 (Switch mode) in the Tampermonkey menu; it only affe
 
 | Mode | When it checks | What it sends | Needs |
 |---|---|---|---|
-| 即時通知 Real-time (default) | Every 10 minutes | New post titles with links | A 1080xin tab kept open |
+| 即時通知 Real-time (default) | Every 10 minutes (adjustable from 3 to 1440 with 「設定檢查間隔」 in the menu) | New post titles with links | A 1080xin tab kept open |
 | 開啟時摘要 Summary on open | Once when the browser starts; every 24 hours if the browser stays open | Number of new posts per board (no titles), sent even when there are none | [x1080-tab-switcher](#x1080-tab-switcher) v1.1 to open a check tab when the browser starts |
 
 Suggested setup: an always-on computer in real-time mode pushes the titles; the computer you use day to day runs in summary mode, so opening the browser shows how many posts each board gained in the meantime. Each computer keeps its own record of seen posts.
@@ -329,14 +329,14 @@ The Telegram token and chat id are stored only in your local Tampermonkey, never
 
 ### Tampermonkey menu
 
-Check now, show monitor status, switch mode (real-time / summary on open), pause/resume monitoring, set up Telegram, test Telegram notification, reset seen posts (the next check records only, without notifying).
+Check now, show monitor status, switch mode (real-time / summary on open), set check interval (per computer, stored locally so auto-updates don't overwrite it), pause/resume monitoring, set up Telegram, test Telegram notification, reset seen posts (the next check records only, without notifying).
 
 ### Settings (constants at the top of the script)
 
 | Constant | Default | Description |
 |---|---|---|
 | `BOARDS` | 高清有碼 (HD censored), 外挂字幕 (external subtitles), 亞洲SM (Asian SM), LTX無碼破解BT區 (LTX uncensored-leak BT board) | Names and URLs of the watched boards; a `category_id` filter may be included |
-| `CHECK_INTERVAL_MIN` | `10` | Minutes between checks |
+| `CHECK_INTERVAL_MIN` | `10` | Default minutes between real-time checks; to change it on one computer use 「設定檢查間隔」 in the menu (minimum 3 minutes) |
 | `NOTIFY_TELEGRAM` | `true` | Notify via Telegram |
 | `NOTIFY_DESKTOP` | `true` | Notify via desktop notifications |
 | `TELEGRAM_SHOW_TITLES` | `true` | List post titles in Telegram; `false` sends only "board X has N new posts", so titles are less likely to appear on the phone's lock screen |
