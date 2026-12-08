@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [x1080] 瀏覽｜板塊新文章通知
 // @namespace    https://github.com/kulaLin/x1080
-// @version      1.3.0
+// @version      1.4.0
 // @description  檢查關注的 1080xin 板塊，有新文章就用 Telegram 與桌面通知提醒。每台電腦可選「即時通知」（每 10 分鐘，需保留一個 1080xin 分頁開著）或「開啟時摘要」（瀏覽器啟動時檢查一次，只送數量；需 x1080-tab-switcher v1.1）；跳出 Cloudflare 真人驗證時會立即提醒你親自打開網站
 // @match        *://1080xin.com/*
 // @match        *://*.1080xin.com/*
@@ -194,6 +194,24 @@
         throw err;
     }
 
+    // 列表畫面上沒有發文時間，但板塊頁內嵌的頁面資料（Next.js）每篇文章都有 published_at（UTC）。
+    // 資料裡每篇文章是 {"id":"…","title":"…",…,"published_at":"…",…}，引號可能被跳脫成 \"，
+    // 所以每個 published_at 對應到它前面最近的一個 {"id":"…"}。格式變了就找不到，通知照舊、只是不分日期
+    function extractPublishedAt(html) {
+        const map = {};
+        const starts = [];
+        const idRe = /\{\\?"id\\?":\\?"([0-9A-Za-z]{22})\\?"/g;
+        let m;
+        while ((m = idRe.exec(html))) starts.push({ pos: m.index, id: m[1] });
+        const pubRe = /\\?"published_at\\?":\\?"(\d{4}-\d\d-\d\dT[0-9:.]+(?:Z|[+-]\d\d:?\d\d)?)\\?"/g;
+        let j = 0;
+        while ((m = pubRe.exec(html))) {
+            while (j + 1 < starts.length && starts[j + 1].pos < m.index) j++;
+            if (starts[j] && starts[j].pos < m.index && !(starts[j].id in map)) map[starts[j].id] = m[1];
+        }
+        return map;
+    }
+
     // 板塊分頁網址：第 1 頁是板塊網址本身，之後加 page=N
     function pageUrl(board, page) {
         if (page <= 1) return board.url;
@@ -204,6 +222,7 @@
     async function fetchPage(board, page) {
         const html = await getBoardHtml(pageUrl(board, page));
         const doc = new DOMParser().parseFromString(html, 'text/html');
+        const publishedAt = extractPublishedAt(html);
         const items = [];
         const seenIds = new Set();
         doc.querySelectorAll('.thread-line').forEach(row => {
@@ -218,6 +237,7 @@
                 title: a.textContent.trim(),
                 category: cat ? cat.textContent.trim() : '',
                 url: location.origin + '/resources/' + id,
+                publishedAt: publishedAt[id] || '',
                 sticky: !!row.querySelector('.is-sticky')
             });
         });
@@ -331,17 +351,50 @@
     }
 
     // Telegram 單則訊息上限 4096 字，超過就分段
+    // 分段時，新的一則如果從文章或日期開始，先補上板塊與日期標題（續），手機上才看得出是哪個板塊、哪一天
     async function telegramSendLong(lines) {
         let buf = '';
+        let boardHead = '';
+        let dateHead = '';
         for (const line of lines) {
-            if ((buf + '\n' + line).length > 3800) {
+            if (line.startsWith('<b>[')) { boardHead = line; dateHead = ''; }
+            else if (line.startsWith('📅')) dateHead = line;
+            if (buf && (buf + '\n' + line).length > 3800) {
                 await telegramSend(buf);
-                buf = line;
+                const cont = [];
+                if (line.startsWith('• ') || line.startsWith('📅')) {
+                    if (boardHead) cont.push(boardHead + '（續）');
+                    if (line.startsWith('• ') && dateHead) cont.push(dateHead + '（續）');
+                }
+                buf = [...cont, line].join('\n');
             } else {
                 buf = buf ? buf + '\n' + line : line;
             }
         }
         if (buf) await telegramSend(buf);
+    }
+
+    // ===== 發文日期（台灣時間，依瀏覽器時區）================================
+    const WEEKDAYS = '日一二三四五六';
+    function dateKey(iso) {
+        const d = iso ? new Date(iso) : null;
+        if (!d || isNaN(d)) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    function dateLabel(key) {
+        if (!key) return '日期不明';
+        const [y, mo, da] = key.split('-').map(Number);
+        const day = new Date(y, mo - 1, da);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const diff = Math.round((today - day) / 86400000);
+        const rel = diff === 0 ? ' 今天' : diff === 1 ? ' 昨天' : '';
+        return `${y !== today.getFullYear() ? y + '/' : ''}${mo}/${String(da).padStart(2, '0')}（${WEEKDAYS[day.getDay()]}）${rel}`;
+    }
+    // 依發文時間由舊到新排序（沒有時間的放最後，其餘維持原順序）
+    function byPublished(list) {
+        const t = i => (i.publishedAt ? Date.parse(i.publishedAt) : Infinity);
+        return [...list].sort((a, b) => t(a) - t(b));
     }
 
     function desktopNotify(title, text, url) {
@@ -391,11 +444,22 @@
                     (r.pages > 1 ? `（${r.pages} 頁）` : ''));
                 if (note) lines.push('⚠️ ' + escapeHtml(note));
                 if (TELEGRAM_SHOW_TITLES) {
-                    const shown = TELEGRAM_MAX_TITLES > 0 ? list.slice(-TELEGRAM_MAX_TITLES) : list;
+                    const sorted = byPublished(list);
+                    const shown = TELEGRAM_MAX_TITLES > 0 ? sorted.slice(-TELEGRAM_MAX_TITLES) : sorted;
                     if (shown.length < list.length) {
                         lines.push(`（只列最新 ${shown.length} 篇，另有 ${list.length - shown.length} 篇較舊的：${boardLink}）`);
                     }
-                    shown.forEach(i => lines.push(`• <a href="${escapeHtml(i.url)}">${escapeHtml(i.title)}</a>`));
+                    // 依發文日期分組，每換一天加一行日期（完全抓不到日期時維持原本不分組）
+                    const dated = shown.some(i => i.publishedAt);
+                    let lastKey = null;
+                    shown.forEach(i => {
+                        const key = dateKey(i.publishedAt);
+                        if (dated && key !== lastKey) {
+                            lines.push(`📅 ${dateLabel(key)}`);
+                            lastKey = key;
+                        }
+                        lines.push(`• <a href="${escapeHtml(i.url)}">${escapeHtml(i.title)}</a>`);
+                    });
                 } else {
                     lines.push(boardLink);
                 }
