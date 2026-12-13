@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [x1080] 瀏覽｜板塊新文章通知
 // @namespace    https://github.com/kulaLin/x1080
-// @version      1.5.0
+// @version      1.6.0
 // @description  檢查關注的 1080xin 板塊，有新文章就用 Telegram 與桌面通知提醒。每台電腦可選「即時通知」（每 10 分鐘，需保留一個 1080xin 分頁開著）或「開啟時摘要」（瀏覽器啟動時檢查一次，只送數量；需 x1080-tab-switcher v1.1）；跳出 Cloudflare 真人驗證時會立即提醒你親自打開網站
 // @match        *://1080xin.com/*
 // @match        *://*.1080xin.com/*
@@ -58,6 +58,10 @@
     const STARTUP_MIN_GAP_MIN = 30;
     // ★ 跳出 Cloudflare 真人驗證時會立即提醒；還沒通過的話，每幾小時再提醒一次
     const CHALLENGE_REMIND_HOURS = 3;
+    // 讀到頁面卻沒有文章列表（網站暫時異常、維護、部署中…）時，等幾毫秒再重讀一次
+    const EMPTY_RETRY_MS = 20000;
+    // 同一板塊連續幾次檢查都讀不到列表才發警告（偶發一次不吵你）
+    const EMPTY_ALERT_AFTER = 2;
 
     // ===== 內部狀態鍵值 =====================================================
     const K_LAST_CHECK = 'lastCheckAt';
@@ -72,6 +76,7 @@
     const K_LAST_DIGEST = 'lastDigestAt';
     const K_INTERVAL = 'checkIntervalMin'; // 本機設定的檢查間隔（分鐘），沒設定就用 CHECK_INTERVAL_MIN
     const K_CHALLENGE = 'challenge';       // 卡在 Cloudflare 真人驗證：{ since, notifiedAt }
+    const K_EMPTY_STREAK = 'emptyStreak';  // 各板塊連續讀不到列表的次數：{ 板塊名稱: 次數 }
     const seenKey = board => 'seen:' + board.url;
 
     const TAB_ID = Math.random().toString(36).slice(2);
@@ -249,7 +254,21 @@
                 sticky: !!row.querySelector('.is-sticky')
             });
         });
+        if (!items.length) items.diag = describePage(doc, html);
         return items;
+    }
+
+    // 讀不到列表時，描述當時讀到的頁面，放進警告裡方便判斷原因
+    function describePage(doc, html) {
+        const title = (doc.title || '').trim().slice(0, 40) || '無標題';
+        const root = doc.querySelector('main') || doc.body;
+        const text = root ? root.textContent.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
+        const hints = [];
+        if (doc.querySelector('input[type="password"]')) hints.push('看起來是登入頁');
+        if (!doc.querySelector('.nav-tab-link')) hints.push('不是一般的論壇頁面');
+        return `頁面標題「${title}」` + (text ? `，開頭「${text}」` : '') +
+            `，大小 ${html.length < 1024 ? '不到 1' : Math.round(html.length / 1024)} KB，讀取方式：${lastMethod}` +
+            (hints.length ? `，${hints.join('、')}` : '');
     }
 
     // 執行時間較長（往後讀很多頁）時延長鎖定，避免其他分頁同時開始檢查
@@ -259,10 +278,18 @@
     }
 
     async function checkBoard(board) {
-        const first = await fetchPage(board, 1);
+        let first = await fetchPage(board, 1);
         if (!first.length) {
-            const err = new Error('讀到頁面但找不到文章列表，網站版面可能改了');
+            // 網站偶爾會暫時回一個沒有列表的頁面（異常、維護、部署中）：等一下再讀一次
+            renewLock();
+            await sleep(EMPTY_RETRY_MS);
+            renewLock();
+            first = await fetchPage(board, 1);
+        }
+        if (!first.length) {
+            const err = new Error(`讀到頁面但找不到文章列表（${first.diag || '沒有細節'}）`);
             err.needsAttention = true;
+            err.emptyList = true;
             throw err;
         }
         const stored = GM_getValue(seenKey(board), null);
@@ -587,8 +614,16 @@
         GM_setValue(K_LAST_WARN, now());
         if (NOTIFY_DESKTOP) desktopNotify('板塊新文章通知：需要處理', msg);
         if (NOTIFY_TELEGRAM) {
-            try { await telegramSend('⚠️ 板塊新文章通知：' + escapeHtml(msg)); } catch (e) { /* ignore */ }
+            try { await telegramSend(`⚠️ 板塊新文章通知（${deviceLabel()}）：` + escapeHtml(msg)); } catch (e) { /* ignore */ }
         }
+    }
+
+    // 各板塊連續讀不到列表的次數：成功就歸零，回傳更新後的次數
+    function bumpEmptyStreak(name, failed) {
+        const streak = GM_getValue(K_EMPTY_STREAK, {}) || {};
+        streak[name] = failed ? (streak[name] || 0) + 1 : 0;
+        GM_setValue(K_EMPTY_STREAK, streak);
+        return streak[name];
     }
 
     // ===== 檢查流程（多分頁只讓一個分頁執行）================================
@@ -612,13 +647,23 @@
             for (let i = 0; i < BOARDS.length; i++) {
                 try {
                     const r = await checkBoard(BOARDS[i]);
+                    bumpEmptyStreak(BOARDS[i].name, false);
                     results.push(r);
                     if (r.pageError) errors.push(`${BOARDS[i].name}：${r.pageError}`);
                     if (r.challenge) challengeHit = true;
                 } catch (e) {
                     errors.push(`${BOARDS[i].name}：${e.message}`);
-                    if (e.challenge) challengeHit = true;
-                    else if (e.needsAttention) await warnOnce(`${BOARDS[i].name}：${e.message}`);
+                    if (e.challenge) {
+                        challengeHit = true;
+                    } else if (e.emptyList) {
+                        // 偶發一次不警告；連續 EMPTY_ALERT_AFTER 次才提醒，可能是網站改版或登入狀態失效
+                        const n = bumpEmptyStreak(BOARDS[i].name, true);
+                        if (n >= EMPTY_ALERT_AFTER) {
+                            await warnOnce(`${BOARDS[i].name}：${e.message}。連續 ${n} 次檢查都這樣，可能是網站改版或登入狀態失效，請打開這個板塊看看`);
+                        }
+                    } else if (e.needsAttention) {
+                        await warnOnce(`${BOARDS[i].name}：${e.message}`);
+                    }
                 }
                 // 被真人驗證擋下時，其他板塊也會被擋，不再繼續讀
                 if (challengeHit) break;
